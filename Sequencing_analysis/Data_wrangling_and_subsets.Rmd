@@ -1,0 +1,323 @@
+---
+title: "Complete_R_data_prep"
+output: html_document
+date: "2025-06-11"
+---
+
+
+```{r}
+library(tidyverse)
+
+
+```
+
+
+## Loading data from R cohort
+```{r}
+BV_complete_abund <- read.csv("dadaprimary/otu_table_relative_abundance.csv") %>% 
+  rename("SampleID" = "X")
+
+BV_complete_mapping<- read.delim("dadaprimary/mapping.txt") %>% 
+  select(SampleID, Bvcategory)
+
+
+
+```
+
+### Joining mapping data
+```{r}
+
+BV_joined <- BV_complete_abund %>% left_join(BV_complete_mapping, by = "SampleID") %>% 
+  select(SampleID, Bvcategory, everything()) %>% 
+  filter(Bvcategory != "iBV",  Bvcategory != "postiBV") %>% 
+  rename("Sample" = "SampleID", "Bvtype" = "Bvcategory" ) %>% 
+  mutate(PID = str_sub(Sample, 1,4))
+write.csv(BV_joined, file = "Data/R_complete_BV.csv") 
+
+
+bv_prev_filt <- BV_joined 
+frac = colSums(BV_joined > 0) / nrow(BV_joined) 
+filt_prev = 0.15
+frac_f <- frac[frac > filt_prev]
+frac_removed <- frac[frac <= filt_prev]
+print(names(frac_removed))
+
+bv_prev_filt <- bv_prev_filt %>% select(-c(names(frac_removed)))
+
+### Removing non canonical vaginal taxa
+bv_curated  <- bv_prev_filt %>%
+  select(-c(Bacteroides_fragilis, o_Bacteroidales, d_Bacteria, Dialister_sp001553355, Escherichia_coli, g_Sutterella, Acinetobacter_baumannii, c_Negativicutes, Bacteroides_uniformis,
+            `o_Saccharofermentanales`,
+  `f_Lachnospiraceae`,
+  `f_Pasteurellaceae`,
+            `f_Oscillospiraceae`, 
+            ## removing additional
+            Varibaculum_timonense_A  , `Streptococcus_pseudopneumoniae`,
+            g_Barnesiella, `Prevotella_sp000758925`, `g_Gemella`,
+            Barnesiella_intestinihominis,
+  `Ventricola_sp004557905`, `Corynebacterium_sp001767255` , `Prevotella_copri`, `Fenollaria_massiliensis` , `g_Peptostreptococcus`, g_Treponema
+           )) %>% 
+  select(PID, Sample, Bvtype, everything())
+
+  
+
+
+colnames(bv_curated )
+```
+
+### Saving R Top abund
+```{r}
+
+## Pulling in Importanct from shap analysis of to 40 most important feats. 
+
+taxa_n <- c(43, 23, 15,12,10,8,6)
+#taxa_n <- 
+df_subset_list <- list()
+for(n in taxa_n){
+  
+### keep to n taxa from relabund ps object
+
+num = as.numeric(n)-3
+print(num)
+df_subset_list[[paste(n)]] <- bv_curated[,1:n]
+
+write_csv(df_subset_list[[paste(n)]], file = paste0("Data/top_abund_subsets/R_BV_top_", num,".csv"))
+}
+
+```
+
+
+### Saving R most important 
+- After running ANN pipeline, feature importance generated from SHAP analysis was used to select features based on top 40 model.
+```{r}
+
+## Pulling in Importanct from shap analysis of to 40 most important feats. 
+  
+top_shap <-read.csv(file = "Final_modeling_results/Save_subset_results/16s_top_abund/R_BV_top_40_mean_shap_values.csv" ) %>% 
+  arrange( desc(Mean.SHAP.Value)) %>% 
+  mutate(Feature = case_when(Feature == "g_Gardnerella"~ "Gardnerella_vaginalis",
+                             T ~ Feature))
+
+bv_curated_imp <- bv_curated %>% select(PID, Sample, Bvtype,top_shap$Feature[top_shap$Feature %in% colnames(bv_curated)], everything())
+
+df_subset_list <- list()
+for(n in taxa_n){
+  
+### keep to n taxa from relabund ps object
+
+num = as.numeric(n)-3
+print(num)
+df_subset_list[[paste(n)]] <- bv_curated_imp %>% select(colnames(bv_curated_imp)[1:n])
+
+write_csv(df_subset_list[[paste(n)]], file = paste0("Data/Subsets/R_BV_top_", num,".csv"))
+}
+
+
+```
+
+### Saving data subsets of R early or late preiBV samples
+```{r}
+week_1_or_2 <- read.delim("dadaprimary/mapping.txt") %>% 
+  filter(Type == "Case", Bvcategory == "preiBV") %>% 
+  select(SampleID, Subject, DayPrioriBV, Type, BVcategory2) 
+
+week_1_or_2 %>% select(Subject) %>% unique() %>% dim()
+
+early <- week_1_or_2 %>%
+  filter(BVcategory2 == "earlypreiBV") 
+late <- week_1_or_2 %>%
+  filter(BVcategory2 == "latepreiBV") 
+
+i = 0
+taxa_n <- c(40, 20, 12,9,7,5,3)
+for(i in  1:length(df_subset_list)){
+early_df <- df_subset_list[[i]] %>% filter( Sample %in% early[["SampleID"]])
+write.csv(early_df, file = paste0("Data/early_late_dfs/R_top_",taxa_n[i],"early.csv"))
+
+late_df <- df_subset_list[[i]] %>% filter( Sample %in% late[["SampleID"]])
+write.csv(late_df, file = paste0("Data/early_late_dfs/R_top_",taxa_n[i],"late.csv"))
+}
+
+
+```
+
+## Wranging K dataset and Joining with R data 
+
+
+## Loading in datasets
+
+```{r}
+path <- ""
+
+K_data <- read.csv(file = paste0(path, "K_speciateIT_abundance.csv"))
+
+```
+
+
+### Creating PreiBV/ Healthy Labels
+```{r}
+
+### Creating PreiBV label for cases 
+Case_K <- K_data %>%
+  filter(Type == "GBV") %>% 
+    group_by(Studynum) %>%
+  mutate(day_num_diag = Day[DayOfDiag == "Y"],
+         day_prior_diag = day_num_diag - Day) %>% 
+  select(Sample, day_num_diag,day_prior_diag, DayOfDiag, Day, everything()) %>%
+  filter(day_prior_diag >= 0) %>%
+  mutate(BV_status = case_when(day_prior_diag <= 14 ~ "preiBV",
+                               day_prior_diag >= 15 ~ "filt")) %>% 
+  filter(BV_status != "filt")
+
+
+## BV Status for control data
+control_K <- K_data %>%
+        filter(Type == "CL") %>% 
+  mutate(day_num_diag = 999,
+         day_prior_diag = 999
+         ) %>% 
+   select(Sample, day_num_diag,day_prior_diag, DayOfDiag, Day, everything()) %>% 
+  mutate(BV_status = "Healthy")
+
+labeled_BV_micro <- bind_rows(control_K, Case_K) %>% 
+  select( Studynum, everything()) %>% 
+    select( -c(colnames(.)[2:14] )) %>% 
+  select(BV_status, everything()) %>% 
+  rename("Bvtype" = "BV_status", 
+         "PID" = "Studynum")
+
+```
+
+
+
+```{r}
+
+
+#### Creating Subsets of K data to match R data columns 
+
+## loading R datasets
+taxa_n <- c(40, 20, 12,9,7,5,3)
+
+R_BV_subsets <- list()
+
+for(n in taxa_n){
+
+R_BV_subsets[[paste(n)]] <- read.csv(file = paste0("Data/Subsets/R_BV_top_",n,".csv")) %>% select(-Sample)
+  
+  }
+
+### Matching with R dataset
+K_data_subset <- list()
+for(n in taxa_n){
+  
+  K_data_subset[[paste(n)]] <- labeled_BV_micro %>%
+    select(PID,Bvtype, colnames(R_BV_subsets[[paste(n)]])[3:ncol(R_BV_subsets[[paste(n)]])])
+            
+  write.csv(K_data_subset[[paste(n)]], file = paste0("Data/Validation_sets/K_top_", n, ".csv"))
+}
+
+
+```
+
+### Joining R & K Datasets 
+
+```{r}
+taxa_n <- c(40, 20, 12,9,7,5,3)
+
+for( n in taxa_n){
+  
+print(K_data_subset[[paste(n)]])
+r_bv_n <- R_BV_subsets[[paste(n)]] 
+  
+joined_df <- bind_rows(K_data_subset[[paste(n)]], r_bv_n)
+
+write.csv(joined_df,file = paste0( "Data/R_K_joined/R_K_top_", n, ".csv"))
+
+}
+
+
+```
+### Race specific subsets
+```{r}
+race_data <- read.csv(file = "R01_metadata.csv")  %>% left_join(R_BV_subsets[[1]] %>% select(PID, Bvtype), by = "PID") %>% unique()
+## filtering race dataframe
+race_aa <- race_data %>% filter(Race == "AA")
+race_white <- race_data %>% filter(Race == "White" | Race == "Caucasian" )
+
+### Keep only aa or white samples
+R_BV_subsets_aa <- map(R_BV_subsets , ~filter(.x, PID %in% race_aa[["PID"]]))
+
+R_BV_subsets_white <- map(R_BV_subsets, ~filter(.x, PID %in% race_white[["PID"]]))
+
+### Race specific ###
+### joining list values for matching subsets
+R_K_joined_aa <- map2( R_BV_subsets_aa, K_data_subset, bind_rows)
+
+### Saving subsets ###
+
+for( n in taxa_n){
+### save three because there are no white participants in K cohort
+ write.csv(R_K_joined_aa[[paste(n)]], file = paste0( "Data/race_subsets/R_K_AA_top_", n, ".csv"))
+
+write.csv(R_BV_subsets_white[[paste(n)]], file = paste0( "Data/race_subsets/R_W_top_", n, ".csv"))
+
+ write.csv(R_BV_subsets_aa[[paste(n)]], file = paste0( "Data/race_subsets/R_AA_top_", n, ".csv"))
+}
+```
+
+
+### Selecting Early/Late K data and joining with R data
+### Adding early/late preiBV
+```{r}
+
+labeled_BV_micro_sample <- bind_rows(control_K, Case_K) %>% 
+  select( Studynum, everything()) %>% 
+    select( -c(colnames(.)[3:14] )) %>% 
+  select(BV_status, everything()) %>% 
+  rename("Bvtype" = "BV_status", 
+         "PID" = "Studynum")
+
+
+### Splitting data as early/late for K data
+early_late <- Case_K %>% mutate(BVcategory2 = case_when(day_prior_diag <= 5 ~ "earlypreiBV" ,
+                                           day_prior_diag > 5 ~ "latepreiBV",
+                                            TRUE ~ "other")) %>% select(Sample, BVcategory2)
+
+early_K <- early_late %>% select(Sample, BVcategory2 ) %>%  filter(BVcategory2 == "earlypreiBV")
+
+late_K <- early_late %>% select(Sample, BVcategory2 ) %>%  filter(BVcategory2 == "latepreiBV")
+
+# Getting N features for early late
+#####################################
+
+i = 0
+taxa_n <- c(40, 20, 12,9,7,5,3)
+for(i in  1:length(df_subset_list)){
+early_df_k <- K_data_subset[[i]] %>% filter( Sample %in% early_K[["Sample"]]) %>% select(-Sample)
+write.csv(early_df, file = paste0("Data/early_late_dfs/K_top_",taxa_n[i],"_early.csv"))
+
+late_df <- K_data_subset[[i]] %>% filter( Sample %in% late_K[["Sample"]])  %>% select(-Sample)
+write.csv(late_df, file = paste0("Data/early_late_dfs/K_top_",taxa_n[i],"_late.csv"))
+}
+
+## Getting N features 
+##############
+
+taxa_n <- c(40, 20, 12,9,7,5,3)
+for(i in  1:length(df_subset_list)){
+## binding early
+df_R_early<- read.csv(file = paste0("Data/early_late_dfs/R_top_",taxa_n[i],"early.csv")) %>% select(-Sample, -X)
+early_df_k <- K_data_subset[[i]] %>% filter( Sample %in% early_K[["Sample"]]) %>% select(-Sample)
+
+r_k_early <- rbind(df_R_early, early_df_k)
+write.csv(r_k_early, file = paste0("Data/early_late_dfs/R_K_top_",taxa_n[i],"_early.csv"))
+
+
+df_R_late <- read.csv( file = paste0("Data/early_late_dfs/R_top_",taxa_n[i],"late.csv")) %>% select(-Sample, -X)
+K_late_df <- K_data_subset[[i]] %>% filter( Sample %in% late_K[["Sample"]])  %>% select(-Sample)
+r_k_late <- rbind(df_R_late, K_late_df)
+print(r_k_late)
+write.csv(r_k_late, file = paste0("Data/early_late_dfs/R_K_top_",taxa_n[i],"_late.csv"))
+}
+
+
